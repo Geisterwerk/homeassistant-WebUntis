@@ -10,6 +10,7 @@ from webuntis import errors, objects
 from webuntis.session import Session as WebUntisSession
 from webuntis.utils.logger import log
 
+from .anonymous_login import ANONYMOUS_USER, async_anonymous_login
 from .qrLogin import QrData, async_qr_login, extract_login_result
 from .rest_timetable import RestTimetableError, get_rest_lessons
 from .schoolyears import resolve_schoolyear
@@ -66,6 +67,30 @@ class ExtendedSession(WebUntisSession):
 
         session.login_result = extract_login_result(user_data)
         return session, jsessionid
+
+    @classmethod
+    async def async_create_anonymous(
+        cls,
+        server: str,
+        school: str,
+        client_session: aiohttp.ClientSession,
+    ) -> "ExtendedSession":
+        """Create an anonymous session for a school's public timetable."""
+        server = server.removeprefix("https://").removeprefix("http://").rstrip("/")
+        jsessionid = await async_anonymous_login(server, school, client_session)
+
+        session = cls(
+            server=f"https://{server}",
+            school=school,
+            username=ANONYMOUS_USER,
+            password="",
+            jsessionid=jsessionid,
+            useragent="home-assistant",
+        )
+
+        # Anonymous sessions belong to no person
+        session.login_result = {}
+        return session
 
     async def async_refresh_qr(
         self,
@@ -379,10 +404,15 @@ class ExtendedSession(WebUntisSession):
 
         if getattr(self, "teachers_forbidden", False):
             if not hasattr(self, "teacher_map"):
+                login_result = getattr(self, "login_result", None) or {}
                 if not hasattr(self, "_last_used_timetable_source"):
+                    if "personId" not in login_result:
+                        # Anonymous sessions have no own timetable to read
+                        # teachers from; the next timetable request fills the map
+                        return objects.TeacherList(session=self, data=[])
                     self._last_used_timetable_source = (
-                        self.login_result["personType"],
-                        self.login_result["personId"],
+                        login_result["personType"],
+                        login_result["personId"],
                     )
 
                 log(
@@ -566,7 +596,12 @@ class ExtendedSession(WebUntisSession):
         """Fill empty JSON-RPC lesson fields from the REST timetable."""
         try:
             rest_lessons = get_rest_lessons(
-                self, start, end, resource_id=self.login_result["personId"]
+                self,
+                start,
+                end,
+                resource_id=(getattr(self, "login_result", None) or {}).get(
+                    "personId"
+                ),
             )
         except (RestTimetableError, requests.RequestException) as err:
             log(

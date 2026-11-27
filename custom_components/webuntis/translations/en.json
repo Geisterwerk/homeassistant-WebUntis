@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "Device is already configured",
+      "cannot_connect": "Failed to connect to the public timetable of the school."
     },
     "error": {
       "bad_credentials": "Invalid username and/or password",
@@ -16,7 +17,8 @@
       "school_not_found": "There are no schools matching your input. Please check the name or try a different search term.",
       "student_not_found": "Student not found. Check the name or choose another source.",
       "teacher_not_found": "Teacher not found. Check the name or choose another source.",
-      "unknown": "Unexpected error. View logs for more information."
+      "unknown": "Unexpected error. View logs for more information.",
+      "no_public_timetable": "This school does not offer a public timetable."
     },
     "step": {
       "auth": {
@@ -107,8 +109,19 @@
         "description": "Choose how you want to sign in.",
         "menu_options": {
           "manual_login": "Normal login (recommended)",
-          "qr_menu": "Login with QRCode"
+          "qr_menu": "Login with QRCode",
+          "anonymous_login": "Without login (public timetable)"
         }
+      },
+      "anonymous_login": {
+        "data": {
+          "school": "School name or search term",
+          "school_choice": "Choose your school:"
+        },
+        "data_description": {
+          "school": "Only works if your school offers a public WebUntis timetable (link without login). You only choose the school and class, no credentials are needed."
+        },
+        "description": "Search for your school. Afterwards you choose the class whose public timetable is shown."
       }
     }
   },

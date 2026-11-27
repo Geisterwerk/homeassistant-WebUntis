@@ -27,10 +27,16 @@ Just follow the config flow. The integration uses the untis school search to sea
 
 ### Username and Password
 
-Unfortunately, it is not possible to use the Untis API with an anonymous user.
+If you have no account, check whether your school offers a public timetable (see below). Otherwise you can ask the school administration to give you access.
 
-You can ask the school administration to give you access, otherwise it won't work.
 
+---
+
+### Without login (public timetable)
+
+Some schools publish their timetable in WebUntis without login (a public timetable link). Choose **Without login (public timetable)** in the config flow, search your school and pick the class. No credentials are stored.
+
+Only public data is available: the class timetable (calendar, sensors, lesson change events). Homework, exams, messages and personal timetables need a login. If the school has not enabled public access, the config flow shows an error.
 
 ---
 

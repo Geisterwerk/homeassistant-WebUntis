@@ -19,6 +19,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 import webuntis
+from webuntis.errors import NotLoggedInError
 
 from .const import (
     CONFIG_ENTRY_VERSION,
@@ -29,6 +30,7 @@ from .const import (
 )
 from .live_activities import LiveActivityOptionsFlowMixin
 from .notify import get_notification_data
+from .utils.anonymous_login import ANONYMOUS_USER
 from .utils.errors import *
 from .utils.qrLogin import parse_qr_code
 from .utils.schoolyears import resolve_schoolyear
@@ -81,6 +83,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         current = entry.data if entry else {}
         errors = errors or {}
 
+        if current.get("login_method") == "anonymous":
+            # No password to change, only the class can be picked again
+            self._login_method = "anonymous"
+            self._user_input_temp = dict(current)
+            if await self._async_anonymous_session():
+                return self.async_abort(reason="cannot_connect")
+            return await self.async_step_pick_klasse()
+
         if user_input:
             # Merge submitted fields with existing fixed fields so validate_login has server, school and username
             merged = {**current, **user_input}
@@ -110,7 +120,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Step 1: Auswahl zwischen manuellem Login und QR-Code Login."""
         return self.async_show_menu(
             step_id="user",
-            menu_options=["manual_login", "qr_menu"],
+            menu_options=["manual_login", "qr_menu", "anonymous_login"],
         )
 
     async def async_step_qr_menu(
@@ -143,6 +153,64 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, Any] | None = None,
     ) -> FlowResultType:
         """Handle the school search and username/password login flow."""
+        self._login_method = "manual"
+        return await self._async_school_search("manual_login", user_input, errors)
+
+    async def async_step_anonymous_login(
+        self,
+        user_input: dict[str, Any] | None = None,
+        errors: dict[str, Any] | None = None,
+    ) -> FlowResultType:
+        """Handle the school search for a public timetable (no login)."""
+        self._login_method = "anonymous"
+        return await self._async_school_search("anonymous_login", user_input, errors)
+
+    async def _async_school_selected(
+        self, step_id: str, user_input: dict[str, Any]
+    ) -> FlowResultType:
+        """Continue after the school was chosen."""
+        if self._login_method != "anonymous":
+            return await self.async_step_auth()
+
+        errors = await self._async_anonymous_session()
+        if errors:
+            return self._show_school_search_form(step_id, user_input, errors)
+        return await self.async_step_pick_klasse()
+
+    async def _async_anonymous_session(self) -> dict[str, str]:
+        """Open an anonymous session for the selected school."""
+        server = self._user_input_temp.get("server", "")
+        school = self._user_input_temp.get("school", "")
+        try:
+            self._session_temp = await ExtendedSession.async_create_anonymous(
+                server, school, async_get_clientsession(self.hass)
+            )
+        except NotLoggedInError as err:
+            _LOGGER.error("Anonymous access failed: %s", err)
+            return {"base": "no_public_timetable"}
+        except Exception as err:
+            _LOGGER.error("Anonymous access failed: %s", err)
+            return {"base": "cannot_connect"}
+
+        self._user_input_temp.update(
+            {
+                "login_method": "anonymous",
+                "server": "https://"
+                + server.removeprefix("https://").removeprefix("http://").rstrip("/"),
+                "username": ANONYMOUS_USER,
+                "password": "",
+                "timetable_source": "klasse",
+            }
+        )
+        return {}
+
+    async def _async_school_search(
+        self,
+        step_id: str,
+        user_input: dict[str, Any] | None = None,
+        errors: dict[str, Any] | None = None,
+    ) -> FlowResultType:
+        """Search for a school and continue once it is selected."""
         errors = errors or {}
 
         if user_input is not None:
@@ -166,7 +234,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     self._user_input_temp["school"] = selected_school["login_name"]
                     self._user_input_temp["server"] = selected_school["server"]
 
-                    return await self.async_step_auth()
+                    return await self._async_school_selected(step_id, user_input)
 
             # Search for schools.
             results = await self.hass.async_add_executor_job(search_schools, query)
@@ -187,10 +255,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     self._user_input_temp["server"] = self._search_results[0].get(
                         "server"
                     )
-                    return await self.async_step_auth()
+                    return await self._async_school_selected(step_id, user_input)
 
-        user_input = user_input or {}
+        return self._show_school_search_form(step_id, user_input or {}, errors)
 
+    def _show_school_search_form(
+        self, step_id: str, user_input: dict[str, Any], errors: dict[str, Any]
+    ) -> FlowResultType:
+        """Show the school search form, including previous search results."""
         schema: dict[Any, Any] = {
             vol.Required("school", default=user_input.get("school", "")): str
         }
@@ -209,7 +281,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
 
         return self.async_show_form(
-            step_id="manual_login",
+            step_id=step_id,
             data_schema=vol.Schema(schema),
             errors=errors,
         )
@@ -475,6 +547,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             if user_input.get("back"):
+                if self._login_method == "anonymous":
+                    return await self.async_step_anonymous_login()
                 return await self.async_step_timetable_source()
             if not user_input.get("klasse"):
                 errors = {"base": "class_not_found"}
@@ -498,16 +572,38 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         else:
             user_input = {}
 
+        klassen_names = await self.hass.async_add_executor_job(self._klassen_names)
+        klasse_field: Any = str
+        if klassen_names:
+            klasse_field = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=klassen_names,
+                    custom_value=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+
         return self.async_show_form(
             errors=errors,
             step_id="pick_klasse",
             data_schema=vol.Schema(
                 {
-                    vol.Optional("klasse", default=user_input.get("klasse", "")): str,
+                    vol.Optional(
+                        "klasse", default=user_input.get("klasse", "")
+                    ): klasse_field,
                     vol.Optional("back", default=False): bool,
                 }
             ),
         )
+
+    def _klassen_names(self) -> list[str]:
+        """Return the class names of the school, empty if they are not available."""
+        try:
+            klassen = cast(Any, self._session_temp).klassen()
+            return sorted({klasse.name for klasse in klassen})
+        except Exception as err:
+            _LOGGER.debug("Could not load classes for selection: %s", err)
+            return []
 
     async def create_entry(self):
         user_input = self._user_input_temp
@@ -521,8 +617,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 entry=self._get_reconfigure_entry(), data=user_input
             )
 
+        title = user_input["username"]
+        if user_input.get("login_method") == "anonymous":
+            title = user_input["timetable_source_id"]
+
         return self.async_create_entry(
-            title=user_input["username"],
+            title=title,
             data=user_input,
             options=copy.deepcopy(DEFAULT_OPTIONS),
         )

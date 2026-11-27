@@ -1,7 +1,8 @@
 {
   "config": {
     "abort": {
-      "already_configured": "Der Sensor ist bereits konfiguriert."
+      "already_configured": "Der Sensor ist bereits konfiguriert.",
+      "cannot_connect": "Verbindung zum öffentlichen Stundenplan der Schule fehlgeschlagen."
     },
     "error": {
       "bad_credentials": "Ungültiger Benutzername und/oder Passwort",
@@ -16,7 +17,8 @@
       "school_not_found": "Es wurden keine Schulen gefunden. Versuche es mit einem anderen Suchbegriff.",
       "student_not_found": "Schüler nicht gefunden. Überprüfen Sie den Namen oder wählen Sie eine andere Quelle.",
       "teacher_not_found": "Lehrer nicht gefunden. Überprüfen Sie den Namen oder wählen Sie eine andere Quelle.",
-      "unknown": "Unerwarteter Fehler. Logs für weitere Informationen ansehen."
+      "unknown": "Unerwarteter Fehler. Logs für weitere Informationen ansehen.",
+      "no_public_timetable": "Diese Schule bietet keinen öffentlichen Stundenplan an."
     },
     "step": {
       "auth": {
@@ -107,8 +109,19 @@
         "description": "Wähle aus, wie du dich anmelden möchtest.",
         "menu_options": {
           "manual_login": "Normaler Login (empfohlen)",
-          "qr_menu": "Mit QR-Code anmelden"
+          "qr_menu": "Mit QR-Code anmelden",
+          "anonymous_login": "Ohne Login (öffentlicher Stundenplan)"
         }
+      },
+      "anonymous_login": {
+        "data": {
+          "school": "Schulname oder Suchbegriff",
+          "school_choice": "Wähle deine Schule:"
+        },
+        "data_description": {
+          "school": "Funktioniert nur, wenn deine Schule einen öffentlichen WebUntis-Stundenplan (Link ohne Anmeldung) anbietet. Du wählst nur Schule und Klasse, Zugangsdaten werden nicht benötigt."
+        },
+        "description": "Suche nach deiner Schule. Danach wählst du die Klasse, deren öffentlicher Stundenplan angezeigt wird."
       }
     }
   },

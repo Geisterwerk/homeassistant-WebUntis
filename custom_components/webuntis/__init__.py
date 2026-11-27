@@ -224,6 +224,9 @@ class WebUntis:
         self.username = config_data["username"]
         self.password = config_data.get("password", "")
         self.is_qr = config_data.get("login_method") == "qr"
+        # Public timetable without login, the session is renewed like for QR logins
+        self.is_anonymous = config_data.get("login_method") == "anonymous"
+        self.is_token_session = self.is_qr or self.is_anonymous
         self.qr_data = None
         if self.is_qr:
             if config_data.get("qr_key"):
@@ -306,11 +309,11 @@ class WebUntis:
             "useragent": "foo",
             "school": self.school,
         }
-        if config_data.get("jsessionid") and not self.is_qr:
+        if config_data.get("jsessionid") and not self.is_token_session:
             session_kwargs["jsessionid"] = config_data["jsessionid"]
 
         self.session = ExtendedSession(**session_kwargs)
-        if config_data.get("jsessionid") and not self.is_qr:
+        if config_data.get("jsessionid") and not self.is_token_session:
             self.session.login_result = {
                 key: config_data[key]
                 for key in ("personType", "personId", "klasseId")
@@ -414,11 +417,11 @@ class WebUntis:
             return False
 
     async def _async_ensure_valid_session(self, force_refresh: bool = False) -> bool:
-        """Ensure QR session exists and is valid, reauthenticating when required."""
-        if not self.is_qr:
+        """Ensure QR/anonymous session is valid, reauthenticating when required."""
+        if not self.is_token_session:
             return True
 
-        if not self.qr_data:
+        if self.is_qr and not self.qr_data:
             _LOGGER.error(
                 "QR login data is missing for '%s@%s'; reconfigure the integration",
                 self.school,
@@ -457,10 +460,15 @@ class WebUntis:
                     self.username,
                 )
                 client_session = async_get_clientsession(self._hass)
-                new_session, _ = await ExtendedSession.async_create_from_qr(
-                    self.qr_data,
-                    client_session,
-                )
+                if self.is_anonymous:
+                    new_session = await ExtendedSession.async_create_anonymous(
+                        self.server, self.school, client_session
+                    )
+                else:
+                    new_session, _ = await ExtendedSession.async_create_from_qr(
+                        self.qr_data,
+                        client_session,
+                    )
                 _LOGGER.warning(
                     "QR session refresh SUCCESS for '%s@%s'",
                     self.school,
@@ -484,7 +492,7 @@ class WebUntis:
         except Exception as err:
             _LOGGER.debug("Session vermutlich abgelaufen (%s), erneuere direkt...", err)
 
-            if self.is_qr:
+            if self.is_token_session:
                 await self._async_ensure_valid_session(force_refresh=True)
             else:
                 await self._hass.async_add_executor_job(self.webuntis_login)
@@ -498,7 +506,7 @@ class WebUntis:
             for i in self.exclude_data_run:
                 self.exclude_data_(i)
 
-        if self.is_qr:
+        if self.is_token_session:
             if not await self._async_ensure_valid_session():
                 return
         else:
@@ -541,7 +549,7 @@ class WebUntis:
 
             if (
                 not current_schoolyear
-                and self.is_qr
+                and self.is_token_session
                 and await self._async_ensure_valid_session(force_refresh=True)
             ):
                 schoolyears = await self._async_add_executor_job_with_retry(
@@ -734,7 +742,8 @@ class WebUntis:
                 error,
             )
 
-        if self.timetable_source != "teacher":
+        # Exams and homework are not public
+        if self.timetable_source != "teacher" and not self.is_anonymous:
             try:
                 calendar_exams = await self._async_add_executor_job_with_retry(
                     "calendar_exams",
@@ -931,7 +940,7 @@ class WebUntis:
 
     def webuntis_login(self):
         """Handle login for standard password sessions."""
-        if getattr(self, "is_qr", False):
+        if getattr(self, "is_token_session", False):
             return None
 
         if self._loged_in and "jsessionid" in self.session.config:
@@ -953,8 +962,8 @@ class WebUntis:
     def webuntis_logout(self) -> None:
         """Logout from WebUntis."""
 
-        # Do not logout for qr code sessions
-        if getattr(self, "is_qr", False):
+        # Do not logout for qr code and anonymous sessions
+        if getattr(self, "is_token_session", False):
             _LOGGER.debug(
                 "Skipping webuntis_logout for QR code session to keep JSESSIONID active"
             )
