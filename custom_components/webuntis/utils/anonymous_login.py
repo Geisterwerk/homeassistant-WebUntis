@@ -15,6 +15,7 @@ from typing import Any
 
 import aiohttp
 from webuntis import errors
+from yarl import URL
 
 ANONYMOUS_USER = "#anonymous#"
 # The OTP is constant for the anonymous user
@@ -30,6 +31,7 @@ async def _rpc(
     method: str,
     version: str,
     params: list[dict[str, Any]],
+    cookies: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], aiohttp.ClientResponse]:
     """Send a request to the internal JSON-RPC endpoint used by the apps."""
     url = f"https://{server}/WebUntis/jsonrpc_intern.do"
@@ -47,6 +49,7 @@ async def _rpc(
             "Content-Type": "application/json",
             "User-Agent": ANONYMOUS_USER_AGENT,
         },
+        cookies=cookies,
         timeout=aiohttp.ClientTimeout(total=20),
     ) as response:
         response.raise_for_status()
@@ -61,6 +64,16 @@ async def _rpc(
     return data, response
 
 
+def _jsessionid(response: aiohttp.ClientResponse) -> str | None:
+    """Return the JSESSIONID set by a response, if any."""
+    if "JSESSIONID" in response.cookies:
+        return response.cookies["JSESSIONID"].value
+    for header in response.headers.getall("Set-Cookie", []):
+        if "JSESSIONID=" in header:
+            return header.split("JSESSIONID=")[1].split(";")[0].strip()
+    return None
+
+
 async def async_anonymous_login(
     server: str,
     school: str,
@@ -70,8 +83,9 @@ async def async_anonymous_login(
 
     Raises NotLoggedInError if the school has no public timetable.
     """
-    # Checks whether the school allows public access
-    await _rpc(
+    # Checks whether the school allows public access. The server already
+    # starts the session here and may not send the cookie again later.
+    _, response = await _rpc(
         client_session,
         server,
         school,
@@ -79,6 +93,14 @@ async def async_anonymous_login(
         "i3.5",
         [{"userName": ANONYMOUS_USER, "password": ""}],
     )
+    jsessionid = _jsessionid(response)
+    if not jsessionid:
+        # The client session may have stored the cookie in its jar
+        jar_cookie = client_session.cookie_jar.filter_cookies(
+            URL(f"https://{server}/WebUntis/")
+        ).get("JSESSIONID")
+        if jar_cookie:
+            jsessionid = jar_cookie.value
 
     data, response = await _rpc(
         client_session,
@@ -95,17 +117,11 @@ async def async_anonymous_login(
                 }
             }
         ],
+        cookies={"JSESSIONID": jsessionid} if jsessionid else None,
     )
 
-    jsessionid = None
-    if "JSESSIONID" in response.cookies:
-        jsessionid = response.cookies["JSESSIONID"].value
-
-    if not jsessionid:
-        for header in response.headers.getall("Set-Cookie", []):
-            if "JSESSIONID=" in header:
-                jsessionid = header.split("JSESSIONID=")[1].split(";")[0].strip()
-                break
+    # A new cookie replaces the one from the first request
+    jsessionid = _jsessionid(response) or jsessionid
 
     if not jsessionid:
         result = data.get("result")
@@ -113,7 +129,7 @@ async def async_anonymous_login(
             jsessionid = result.get("sessionId")
 
     if not jsessionid:
-        raise errors.NotLoggedInError(
+        raise errors.RemoteError(
             "WebUntis did not return a session for anonymous access"
         )
 
